@@ -24,6 +24,7 @@
 */
 
 using libomtnet;
+using omtplayer.audio;
 using omtplayer.drm;
 using omtplayer.web;
 
@@ -101,8 +102,17 @@ namespace omtplayer
                     float currentFrameRate = 0;
                     string currentSource = server.Source;
 
-                    OMTReceive r = new OMTReceive(currentSource, OMTFrameType.Video, OMTPreferredVideoFormat.BGRA, OMTReceiveFlags.None);
+                    string audioDevicePath = "plughw:vc4hdmi0";
+                    ALSADevice? audioDevice = new ALSADevice(audioDevicePath);
+                    WriteLog("AudioDevice.Opened: " + audioDevicePath);
+                    
+                    ALSAPresenter? audioPresenter = null;
+                    int currentSampleRate = 0;
+                    int currentChannels = 0;
+
+                    OMTReceive r = new OMTReceive(currentSource, OMTFrameType.Video | OMTFrameType.Audio, OMTPreferredVideoFormat.BGRA, OMTReceiveFlags.None);
                     OMTMediaFrame frame = new OMTMediaFrame();
+
                     while (running)
                     {
                         if (currentSource != server.Source)
@@ -110,42 +120,66 @@ namespace omtplayer
                             WriteLog("Source.Changed: " + server.Source);
                             r.Dispose();
                             currentSource = server.Source;
-                            r = new OMTReceive(currentSource, OMTFrameType.Video, OMTPreferredVideoFormat.BGRA, OMTReceiveFlags.None);
+                            r = new OMTReceive(currentSource, OMTFrameType.Video | OMTFrameType.Audio, OMTPreferredVideoFormat.BGRA, OMTReceiveFlags.None);
                         }
-                        if (r.Receive(OMTFrameType.Video, 500, ref frame))
+                        if (r.Receive(OMTFrameType.Video | OMTFrameType.Audio, 500, ref frame))
                         {
-                            bool interlaced = false;
-                            if (frame.Flags.HasFlag(OMTVideoFlags.Interlaced)) interlaced = true;
-                            if (currentWidth != frame.Width || currentHeight != frame.Height || currentFrameRate != frame.FrameRate || currentInterlaced != interlaced)
+                            if (frame.Type == OMTFrameType.Audio)
                             {
-                                currentWidth = frame.Width;
-                                currentHeight = frame.Height;
-                                currentFrameRate = frame.FrameRate;
-                                currentInterlaced = interlaced;
-                                if (presenter != null)
+                                if (currentSampleRate != frame.SampleRate || currentChannels != frame.Channels)
                                 {
-                                    dev.SetPresenter(null);
-                                    presenter.Dispose();
-                                    presenter = null;
-                                    WriteLog("Presenter.Clear");
+                                    currentSampleRate = frame.SampleRate;
+                                    currentChannels = frame.Channels;
+                                    if (audioPresenter != null)
+                                    {
+                                        audioPresenter.Dispose();
+                                        audioPresenter = null;
+                                    }                                   
+                                    WriteLog("AudioDevice.NewFormat: " + currentSampleRate + "Hz " + currentChannels + "ch");
+
+                                    audioDevice.Configure(currentSampleRate, currentChannels);
+                                    audioPresenter = new ALSAPresenter(audioDevice);
                                 }
-                                WriteLog("Receive.NewFormat: " + frame.Width + "x" + frame.Height + " " + frame.FrameRate.ToString());
-                                DRMMode? mode = connector.FindNearestMode(frame.Width, frame.Height, frame.FrameRate, false);
-                                if (mode != null)
+                                if (audioPresenter != null)
                                 {
-                                    WriteLog("Presenter.NearestMatch: " + mode.ToString());
-                                    presenter = new DRMPresenter(dev, connector, mode, 3);
-                                    dev.SetPresenter(presenter);
-                                    WriteLog("Presenter.Created");
-                                }
-                                else
-                                {
-                                    WriteLog("Presenter.NoDisplayModesFound");
+                                    audioPresenter.Enqueue(frame.Data, frame.SamplesPerChannel, frame.SampleRate, frame.Channels);
                                 }
                             }
-                            if (presenter != null)
+                            else if (frame.Type == OMTFrameType.Video)
                             {
-                                presenter.Enqueue(frame.Data, frame.Stride);
+                                bool interlaced = false;
+                                if (frame.Flags.HasFlag(OMTVideoFlags.Interlaced)) interlaced = true;
+                                if (currentWidth != frame.Width || currentHeight != frame.Height || currentFrameRate != frame.FrameRate || currentInterlaced != interlaced)
+                                {
+                                    currentWidth = frame.Width;
+                                    currentHeight = frame.Height;
+                                    currentFrameRate = frame.FrameRate;
+                                    currentInterlaced = interlaced;
+                                    if (presenter != null)
+                                    {
+                                        dev.SetPresenter(null);
+                                        presenter.Dispose();
+                                        presenter = null;
+                                        WriteLog("Presenter.Clear");
+                                    }
+                                    WriteLog("Receive.NewFormat: " + frame.Width + "x" + frame.Height + " " + frame.FrameRate.ToString());
+                                    DRMMode? mode = connector.FindNearestMode(frame.Width, frame.Height, frame.FrameRate, false);
+                                    if (mode != null)
+                                    {
+                                        WriteLog("Presenter.NearestMatch: " + mode.ToString());
+                                        presenter = new DRMPresenter(dev, connector, mode, 3);
+                                        dev.SetPresenter(presenter);
+                                        WriteLog("Presenter.Created");
+                                    }
+                                    else
+                                    {
+                                        WriteLog("Presenter.NoDisplayModesFound");
+                                    }
+                                }
+                                if (presenter != null)
+                                {
+                                    presenter.Enqueue(frame.Data, frame.Stride);
+                                }
                             }
                         }
                         else
@@ -160,6 +194,14 @@ namespace omtplayer
                     if (presenter != null)
                     {
                         presenter.Dispose();
+                    }
+                    if (audioPresenter != null)
+                    {
+                        audioPresenter.Dispose();
+                    }
+                    if (audioDevice != null)
+                    {
+                        audioDevice.Dispose();
                     }
                 }
                 if (dev != null)
